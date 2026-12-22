@@ -47,6 +47,13 @@ struct LanguageSettingsView: View {
                     .pickerStyle(.inline)
                     .labelsHidden()
                 }
+                Section("アプリ情報") {
+                    Text(String(localized: "非公式のファンアプリです。運営団体とは関係ありません。"))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Link("プライバシーポリシー", destination: URL(string: "https://app-pages.onrender.com/privacy-snh.html")!)
+                    Link("サポート", destination: URL(string: "https://app-pages.onrender.com/support-snh.html")!)
+                }
             }
             .navigationTitle("設定")
             .navigationBarTitleDisplayMode(.inline)
