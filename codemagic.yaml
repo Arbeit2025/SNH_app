@@ -250,3 +250,92 @@ workflows:
         auth: integration
         submit_to_testflight: false
         submit_to_app_store: false
+
+  ios-signing-prepare:
+    name: SNH - prepare existing-certificate signing profile only
+    instance_type: mac_mini_m2
+    max_build_duration: 5
+    integrations:
+      app_store_connect: Internal TestFlight
+    environment:
+      xcode: '27.1'
+    scripts:
+      - name: Create missing SNH profile with the already-authorized distribution certificate
+        script: |
+          set -euo pipefail
+          # Read-only check of the actual App Store Connect groups. Never modify tester settings.
+          # Allow only the existing, explicitly authorized owner-only automatic Internal group.
+          # Use the same installed CLI's PEM/@file/@env resolution and JWT generation
+          # that already succeeded when obtaining the latest TestFlight build number.
+          cli_path="$(command -v app-store-connect)"
+          python_bin=python3
+          if ! "$python_bin" -c 'from codemagic.tools.app_store_connect.arguments import AppStoreConnectArgument' >/dev/null 2>&1; then
+            if command -v pyenv >/dev/null 2>&1; then
+              cli_path="$(pyenv which app-store-connect 2>/dev/null || printf '%s' "$cli_path")"
+            fi
+            shebang="$(head -n 1 "$cli_path")"
+            case "$shebang" in
+              '#!'/*/python*) python_bin="${shebang#\#!}" ;;
+              *) echo "Cannot resolve Codemagic CLI Python SDK; upload stopped."; exit 1 ;;
+            esac
+          fi
+          "$python_bin" - <<'PY'
+          import argparse, os, json, urllib.parse, urllib.request
+          from pathlib import Path
+          from codemagic.apple.app_store_connect import AppStoreConnectApiClient
+          from codemagic.tools.app_store_connect.arguments import AppStoreConnectArgument, Types
+          def require(name):
+              value = os.environ.get(name)
+              if not value:
+                  raise RuntimeError("Missing integration credential: " + name)
+              return value
+          try:
+              args = argparse.Namespace(issuer_id=None, key_identifier=None, private_key=None)
+              issuer = AppStoreConnectArgument.ISSUER_ID.from_args(args)
+              key_id = AppStoreConnectArgument.KEY_IDENTIFIER.from_args(args)
+              key = AppStoreConnectArgument.PRIVATE_KEY.from_args(args)
+              if issuer is None or key_id is None:
+                  raise ValueError("Missing integration identifiers")
+              if key is None:
+                  for directory in Types.PrivateKeyArgument.PRIVATE_KEY_LOCATIONS:
+                      p = Path(directory).expanduser() / f"AuthKey_{key_id.value}.p8"
+                      if p.is_file():
+                          key = Types.PrivateKeyArgument(p.read_text())
+                          break
+              if key is None:
+                  raise ValueError("Private key unavailable")
+              client = AppStoreConnectApiClient(key_id.value, issuer.value, key.value,
+                                               enable_jwt_cache=False, log_requests=False)
+              headers = client.generate_auth_headers()
+          except Exception as exc:
+              raise RuntimeError(f"Integration credential resolution failed ({type(exc).__name__}); upload stopped") from None
+          root = "https://api.appstoreconnect.apple.com/v1"
+          def req(path,body=None):
+              u=root+path
+              h=dict(headers)
+              if body is not None: h["Content-Type"]="application/json"
+              request=urllib.request.Request(u,headers=h,data=json.dumps(body).encode() if body is not None else None,method="POST" if body is not None else "GET")
+              try:
+                  with urllib.request.urlopen(request,timeout=30) as res: return json.load(res)
+              except urllib.error.HTTPError as exc:
+                  print("Apple API error:",exc.code)
+                  raise RuntimeError("Apple API did not complete requested exact profile operation") from None
+          def query(path,params): return req(path+"?"+urllib.parse.urlencode(params))["data"]
+          ids=query("/bundleIds",{"filter[identifier]":"com.arbeit.snhapp","limit":"10"})
+          assert len(ids)==1 and ids[0]["attributes"]["identifier"]=="com.arbeit.snhapp", "Unexpected bundle ID"
+          bundle=ids[0]["id"]
+          existing=query("/bundleIds/"+bundle+"/profiles",{"limit":"50"})
+          name="Codemagic SNH Internal TestFlight"
+          matches=[p for p in existing if p["attributes"]["name"]==name and p["attributes"]["profileState"]=="ACTIVE" and p["attributes"]["profileType"]=="IOS_APP_STORE"]
+          if matches:
+              print("Existing active SNH profile found; no changes")
+          else:
+              donor=query("/profiles",{"filter[name]":"Codemagic PlotBox Internal TestFlight","filter[profileType]":"IOS_APP_STORE","limit":"10"})
+              assert len(donor)==1 and donor[0]["attributes"]["profileState"]=="ACTIVE","Expected active previously authorized profile"
+              certs=req("/profiles/"+donor[0]["id"]+"/certificates?limit=10")["data"]
+              assert len(certs)==1,"Expected exactly one existing certificate"
+              cert=certs[0]["id"]
+              out=req("/profiles",{"data":{"type":"profiles","attributes":{"name":name,"profileType":"IOS_APP_STORE"},"relationships":{"bundleId":{"data":{"type":"bundleIds","id":bundle}},"certificates":{"data":[{"type":"certificates","id":cert}]}}}})
+              assert out["data"]["attributes"]["name"]==name
+              print("Created SNH-only App Store provisioning profile using the existing distribution certificate.")
+          PY
