@@ -140,6 +140,7 @@ workflows:
           app="$work/unpacked/Payload/SNHApp.app"
           codesign --verify --deep --strict "$app"
           [[ "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = "$BUNDLE_ID" ]]
+          [[ "$(plutil -extract CFBundleDisplayName raw "$app/Info.plist")" = "SNH memory" ]]
           [[ "$(plutil -extract CFBundleShortVersionString raw "$app/Info.plist")" = "$APP_VERSION" ]]
           [[ "$(plutil -extract CFBundleVersion raw "$app/Info.plist")" = "$number" ]]
           mkdir -p build/verified
